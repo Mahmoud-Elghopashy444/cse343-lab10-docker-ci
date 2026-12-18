@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Install and test API
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+    env:
+      MONGO_URI: mongodb://127.0.0.1:27017/coursesdb
+      PORT: 5000
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Seed database
+        run: npm run seed
+      - name: Start server
+        run: |
+          node server.js > server.log 2>&1 &
+          for i in $(seq 1 20); do curl -s http://localhost:5000/ && break; sleep 1; done
+      - name: Test endpoints
+        run: ./test-requests.sh
+
+  docker:
+    name: Build and run Docker image
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t course-api:${{ github.sha }} .
+      - name: Start containers with Docker Compose
+        run: docker compose up -d --build
+      - name: Wait for the API
+        run: for i in $(seq 1 30); do curl -s http://localhost:5000/ && break; sleep 2; done
+      - name: Smoke test inside Docker
+        run: |
+          docker compose exec -T server node seed.js
+          ./test-requests.sh
+      - name: Show containers and logs
+        if: always()
+        run: |
+          docker compose ps
+          docker compose logs server
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v
